@@ -1,0 +1,29 @@
+# ============================================================
+# Qredi XGBoost Service — requirements.txt
+# Scoring + SHAP explanations
+# ============================================================
+ 
+# ── Web framework ────────────────────────────────────────────
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+ 
+# ── ML core ──────────────────────────────────────────────────
+xgboost==2.0.3
+shap==0.45.0                       # SHAP explanations for ACS score
+ 
+# ── Feature engineering ──────────────────────────────────────
+pandas==2.2.2
+numpy==1.26.4
+scikit-learn==1.4.2               # preprocessing, label encoding, train/test split
+ 
+# ── Config + validation ──────────────────────────────────────
+pydantic-settings==2.2.1
+pydantic==2.7.1
+ 
+# ── Dev / test ────────────────────────────────────────────────
+pytest==8.2.0
+ruff==0.4.4
+ 
+# ── Training pipeline only (not needed at inference) ─────────
+# matplotlib==3.9.0               # for training evaluation plots
+# seaborn==0.13.2
