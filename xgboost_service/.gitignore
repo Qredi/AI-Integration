@@ -1,0 +1,21 @@
+# Ignore the entire experiment directory
+experiment/
+
+# Ignore the databases folder
+databases/
+
+# Ignore the feature-engineered database folder
+databases-feature engineered/
+
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+.env 

@@ -23,3 +23,8 @@ xgboost_service/artifacts/*.json
 # RAG data
 rag_service/data/faiss_index/
 rag_service/data/raw_docs/
+
+# Machine Learning Experiments & Databases
+xgboost_service/experiment/
+xgboost_service/databases/
+xgboost_service/databases-feature engineered/

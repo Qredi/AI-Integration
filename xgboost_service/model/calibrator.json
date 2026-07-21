@@ -1,0 +1,8 @@
+{
+  "run_id": "2259f2e380754191bb0fe20ec90e0c4e",
+  "model_version": "v1_homecredit_bootstrap",
+  "calibration_method": "sigmoid",
+  "calibrator_a": -5.269849123241573,
+  "calibrator_b": 3.5100113601938956,
+  "exported_at": "2026-07-21T02:55:01.085681+00:00"
+}
