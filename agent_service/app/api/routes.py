@@ -48,10 +48,8 @@ def _rate_limit():
 
 
 @router.post("/chat", response_model=ChatTurnResult)
-@_rate_limit()
 async def chat(
     body: ChatRequest,
-    request: Request,
     auth: AuthContext = Depends(auth_dep),
     settings: Settings = Depends(get_settings),
 ):
