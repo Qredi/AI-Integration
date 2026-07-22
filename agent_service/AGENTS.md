@@ -15,20 +15,27 @@ pluggable LLM (DeepSeek / Anthropic) and an output guardrail layer.
 
 The service is one component of the `AI-Integration/` workspace. The other
 component is the **scoring system** (xgboost_service), which is the *producer*
-of the `scores.shap_values` JSON blob this service *consumes*. The cross-
+of the ACS score and SHAP explanations this service *consumes*. The cross-
 service contract lives in `AI-Integration/shared/schemas.py`.
 
-> **Status:** the scoring system (xgboost_service) is **now available**.
+> **Status:** the scoring system (xgboost_service) is **complete**.
 > It exposes `POST /acs/{user_id}/score` and produces scores on a **0-100**
-> scale with SHAP explanations. The live DB score path reads from
-> `scores.shap_values` which the xgboost_service writes. The agent_service
-> is the CONSUMER; the xgboost_service is the PRODUCER and is the source
-> of truth for feature names, score range, and SHAP sign convention.
+> scale with SHAP explanations. The agent_service is the CONSUMER; the
+> xgboost_service is the PRODUCER and is the source of truth for feature
+> names (18 features in `ALL_FEATURES`), score range (0-100, higher is
+> safer), and SHAP sign convention (positive shap_contribution = increases
+> PD = hurts ACS score).
 >
-> The cross-service contract lives in `AI-Integration/shared/schemas.py`
-> which documents both Shape-A (parallel arrays) and xgboost list-of-objects
-> SHAP formats. The agent's `score_explainer.py` handles both via
-> `parse_shape_a` and `parse_xgboost_drivers`.
+> The agent reads scores from the `scores` table (whose rows are persisted
+> by a separate integration layer — xgboost_service produces the HTTP
+> response but does not write to the DB itself). The `scores` table is
+> owned by `Qredi_Backend` (`POST /api/v1/scores/`, admin-only).
+>
+> The agent's `score_explainer.py` handles three SHAP formats via
+> `_parse_blob` auto-detection:
+>   - Shape A (parallel arrays): `parse_shape_a` — validated against `ShapEnvelopeShapeA`
+>   - xgboost bare list: `parse_xgboost_drivers` — `[{feature, shap_contribution, raw_value, direction}]`
+>   - xgboost `technical_explanation` wrapper: `{top_drivers: [...]}` — extracted then routed to `parse_xgboost_drivers`
 
 ---
 
@@ -87,10 +94,11 @@ agent_service/
       tools/
         __init__.py
         transactions.py        6 fixed analytics functions over `qris_transactions`
-        score_explainer.py     shape-A adapter + mock/db score providers
+        score_explainer.py     SHAP format auto-detection (_parse_blob) + mock/db providers
+                                   handles shape-A, xgboost list, and xgboost wrapper dict
   tests/
     conftest.py                puts AI-Integration/ + agent_service/ on sys.path
-    factories.py               mock SHAP blobs + mock_score_fixtures()
+    factories.py               mock SHAP blobs (shape-A + xgboost list) + mock_score_fixtures()
     test_guardrails.py
     test_agent_golden.py       end-to-end with a FakeLLM (no DB, no network)
     test_score_explainer.py
@@ -100,14 +108,12 @@ agent_service/
     schemas.py                 ShapEnvelopeShapeA — the cross-service contract
 ```
 
-> **Sibling: scoring system (xgboost_service).** This service *consumes* the
-> `scores.shap_values` JSON blob that the `xgboost_service` *produces*. Its
-> repo/docs live in the sibling `AI-Integration/xgboost_service/` directory
-> (shared contract: `AI-Integration/shared/schemas.py`). To check its current
-> status before touching the score path: look for `xgboost_service/` in the
-> workspace root, and confirm with the team whether the scoring system has
-> landed. Until it does, `score_provider == "mock"` is the only exercised
-> path (see F17 in &sect;6).
+> **Sibling: scoring system (xgboost_service).** Located at
+> `AI-Integration/xgboost_service/`. Produces ACS score (0-100) and SHAP
+> explanations via `POST /acs/{user_id}/score?technical_scope=true`.
+> The agent reads the persisted scores from the `scores` table (owned by
+> `Qredi_Backend`). The xgboost_service is **complete** — no further
+> development anticipated on the scoring side for this integration.
 
 ---
 
@@ -211,13 +217,18 @@ blocks you, flag it rather than papering over it.
 - **Keyword pre-classifier.** `agent._keyword_intent` routes obvious cases
   before the LLM classifier (B5 mitigation: do not let a weak DeepSeek Flash
   mis-route). The LLM classifier is the fallback and overrides.
-- **Score explainer shape-A contract.** `shared/schemas.ShapEnvelopeShapeA`
-  enforces equal-length parallel arrays and `score_direction ==
-  "higher_is_better"`. Adapter: `score_explainer.parse_shape_a`. Sign:
-  positive ``shap`` pushes probability-of-default UP (hurts ACS score),
-  negative ``shap`` pushes PD DOWN (helps score). This matches the
-  xgboost model's native SHAP output. The agent also handles the
-  xgboost list-of-objects format via `parse_xgboost_drivers`.
+- **Score explainer: multi-format SHAP parser.** `score_explainer._parse_blob`
+  auto-detects the format of `scores.shap_values` and routes to the correct
+  adapter:
+  - **list** → `parse_xgboost_drivers` (bare xgboost `top_drivers` list).
+  - **dict with `"top_drivers"` key** → extracts the list, then `parse_xgboost_drivers`.
+  - **dict with `"features"` key** → `parse_shape_a` (validated against
+    `ShapEnvelopeShapeA` — parallel arrays, equal length, `score_direction ==
+    "higher_is_better"`).
+  - **Sign convention:** positive ``shap`` / ``shap_contribution`` pushes
+    probability-of-default UP (hurts ACS score), negative pushes PD DOWN
+    (helps score). This matches the xgboost model's native SHAP output.
+  `base_value` is only available from dict-format blobs; list-format gets `None`.
 - **Timezone discipline.** All datetimes in tool payloads are **aware UTC**.
   DB datetimes are naive (`DateTime` without timezone in `Qredi_Backend`);
   coerced via `_to_utc` (naive -> `replace(tzinfo=utc)`), which assumes the
@@ -265,13 +276,20 @@ Columns **not** accessed: `id`, `merchant_category`,
 | Column used by agent | Type | Notes |
 |---|---|---|
 | `user_id` | `UUID` | FK to `users.id` |
-| `acs_score` | `Float` | 0-100, higher is better |
-| `shap_values` | `JSON` | shape-A envelope per `shared/schemas.py` |
-| `model_version` | `String(50)` | nullable |
-| `created_at` | `DateTime` | score computation timestamp |
+| `acs_score` | `Float` | 0-100, higher is better; NOT NULL |
+| `shap_values` | `JSON` | shape-A envelope, xgboost list, or xgboost wrapper dict; nullable |
+| `model_version` | `String(50)` | nullable; NULL stored as `""` by the agent |
+| `created_at` | `DateTime` | row insertion time; used as proxy for score timestamp |
 
 Columns **not** accessed: `id`, `risk_level`, `confidence_score`,
 `prediction_label`, `top_features`, `rag_context`.
+
+> **Note on `risk_level`:** The agent does not read this column. The backend
+> (`ScoreService._derive_risk_level`) and xgboost_service (`risk_level_from_score`)
+> have different derivation thresholds (backend: 0-1000 scale with 700/500;
+> xgboost: 0-100 scale with 70/40). This is a known cross-service inconsistency
+> — the backend's derivation is stale. xgboost supplies its own `risk_level` in
+> the HTTP response, and the persistence layer should forward it.
 
 ---
 
@@ -280,7 +298,7 @@ Columns **not** accessed: `id`, `risk_level`, `confidence_score`,
 | Setting | Default | Notes |
 |---|---|---|
 | `env` | `dev` | `auth_dep` refuses when != `dev` |
-| `database_url` | `postgresql+asyncpg://agent_ro:...` | read-only DSN |
+| `database_url` | `postgresql+asyncpg://agent_readonly:agent_ro@...` | matches `provision_readonly_role.sql` role name |
 | `transactions_table` | `qris_transactions` | |
 | `scores_table` | `scores` | |
 | `analytics_transaction_type` | `PAYMENT` | PG enum label (uppercase); filters all txn tool queries |
@@ -334,15 +352,41 @@ DB engine/sessionmaker references (`transactions._engine/_sessionmaker`).
 
 ---
 
+## 6.5 What was fixed in the Qredi_Backend integration audit
+
+Audit conducted 2026-07-22 against `Qredi_Backend` models/migrations and
+`xgboost_service` actual output code. Treat those as the source of truth;
+this section records the mismatches fixed in agent_service.
+
+| ID | File | Change |
+|---|---|---|
+| F27 | `app/services/tools/score_explainer.py` | **C1:** `base_value=blob.get("base_value")` → `_parse_blob` helper with safe `isinstance(blob, dict)` guard. The old code crashed with `AttributeError` on every xgboost list-format blob. |
+| F28 | `app/services/tools/score_explainer.py` | **H2:** added `_parse_blob` helper that detects xgboost `technical_explanation` wrapper (`{"top_drivers": [...]}` dict → extract list → `parse_xgboost_drivers`). Unified format detection shared by both DB and mock paths. |
+| F29 | `app/core/config.py` | **M1:** default `database_url` username corrected from `agent_ro` to `agent_readonly` (matches `provision_readonly_role.sql:10`). |
+| F30 | `app/services/tools/score_explainer.py` | **M3:** `model_version=str(row.model_version)` → `row.model_version or ""`. NULL `model_version` no longer produces the string `"None"`. |
+| F31 | `app/services/prompts.py` | **M4:** removed unverified "daily overnight recomputation" and "-1 day" recency claim from prompt. Replaced with phrasing grounded in `as_of`. |
+| F32 | `shared/schemas.py` | **L1:** `shap` field description corrected: "positive pushes acs_score up" → "positive pushes probability-of-default up (hurts acs_score)". Matches docstring and xgboost convention. |
+| F33 | `app/services/tools/score_explainer.py` | **L2/L5:** module docstring corrected: stale sign convention, stale "JSONB" references, and wrong `top_helping (shap > 0)` all updated to match the code. |
+| F34 | `tests/factories.py` | **L3:** stale "positive shap pushes acs_score UP" comment corrected. Added `SHAP_BLOB_XGBOOST_LIST` fixture (xgboost list-of-objects format) and `"user-C"` mock entry. |
+| F35 | `shared/schemas.py` | **L4:** "JSONB blob" → "JSON blob" to match backend `score.py:33` (`JSON` column, not `JSONB`). |
+
+---
+
 ## 7. TODO / known issues (deferred — pick these up next)
 
-### P0-4 — ✅ DONE (see F17)
-**Score-explainer failure handling.** `agent._call_score_explanation`
-(`app/services/agent.py:174`) is now wrapped in resilient try/except
-(matching `_pick_txn_tools`). A `ShapParseError` or DB error returns
-`None` for `improve`/`metrics` intents (best-effort skip) and raises
-`HTTPException(503)` for `score` intent. NULL or missing `shap_values`
-raises a clear `ShapParseError`. Two golden tests cover both branches.
+### Scoring integration — ✅ DONE
+The scoring agent integration with xgboost_service is complete. F27-F35 fixed
+all identified mismatches. The agent correctly handles all three SHAP formats
+(shape-A dict, xgboost bare list, xgboost `technical_explanation` wrapper).
+Feature map (18 features) verified as an exact match with `ALL_FEATURES`.
+Score range (0-100) aligned to xgboost. Sign convention (positive shap = PD
+up = hurts) aligned to xgboost.
+
+> **Remaining concern:** The `scores` table persistence layer is a separate
+> integration (neither xgboost_service nor agent_service writes `Score` rows).
+> Until a persistence layer exists that calls `POST /api/v1/scores/` with
+> xgboost's output, the `score_provider="db"` path returns `"no score row
+> found"` (503) at runtime. The agent tests use `score_provider="mock"`.
 
 ### P2-12 (Python version alignment)
 `Dockerfile` pins `python:3.11-slim` but the dev venv is cpython-3.14, which
@@ -390,8 +434,9 @@ validators depend on `AuthContext`, not on how it was produced.
 
 - `asyncio_mode = auto` (`pytest.ini`) — async tests do not need
   `@pytest.mark.asyncio` strictly, but the suite uses it explicitly.
-- Mock SHAP fixtures live in `tests/factories.py` (`SHAP_BLOB_A/B`,
-  `SHAP_BLOB_BAD_LEN`, `SHAP_BLOB_BAD_DIR`, `mock_score_fixtures()`).
+- Mock SHAP fixtures live in `tests/factories.py` (`SHAP_BLOB_A/B` (shape-A),
+  `SHAP_BLOB_XGBOOST_LIST` (xgboost list), `SHAP_BLOB_BAD_LEN`,
+  `SHAP_BLOB_BAD_DIR`, `mock_score_fixtures()` with `user-A`/`user-B`/`user-C`).
 - `FakeLLM` (`test_agent_golden.py`) records calls and returns canned
   responses; the keyword pre-classifier means the LLM is only called for
   synthesis in the golden tests.

@@ -1,15 +1,20 @@
-"""Score explainer tool — reads ``scores`` row + parses JSONB SHAP blob.
+"""Score explainer tool — reads ``scores`` row + parses SHAP JSON blob.
 
 Contract (see shared/schemas.py):
-  * shap_values JSONB is shape A (parallel arrays): features[], values[], shap[].
-  * sign convention: positive `shap` pushes `acs_score` UP.
+  * shap_values JSON supports two shapes:
+    - Shape A (parallel arrays): {features[], values[], shap[]}
+    - xgboost list-of-objects: [{feature, shap_contribution, raw_value, direction}]
+    - xgboost technical_explanation wrapper: {top_drivers: [...]}
+  * sign convention: positive shap pushes probability-of-default UP
+    (hurts the ACS score), negative shap pushes PD DOWN (helps the score).
 
 This module:
-  1. ``parse_shape_a`` adapts the raw JSONB into ``list[ShapContribution]``;
-     asserts equal-length arrays (LE3) so a producer-side reorder / length
+  1. ``parse_shape_a`` adapts the shape-A JSON into ``list[ShapContribution]``;
+     asserts equal-length arrays so a producer-side reorder / length
      mismatch fails loudly.
-  2. enriches each contribution with curated metadata from feature_map.py.
-  3. splits into top_helping (shap > 0) and top_hurting (shap < 0).
+  2. ``parse_xgboost_drivers`` adapts the xgboost list-of-objects format.
+  3. enriches each contribution with curated metadata from feature_map.py.
+  4. splits into top_helping (shap < 0) and top_hurting (shap > 0).
 
 When ``score_provider == "mock"`` the tool reads a canned fixture from
 ``tests/factories`` — used in unit tests so we never need the real
@@ -42,11 +47,11 @@ def _validate_table_name(name: str) -> None:
 
 
 class ShapParseError(ValueError):
-    """Raised when the JSONB shape does not match the contract."""
+    """Raised when the SHAP shape does not match the contract."""
 
 
 def parse_shape_a(blob: dict[str, Any]) -> list[ShapContribution]:
-    """Adapt raw JSONB -> list[ShapContribution], curated via feature_map."""
+    """Adapt raw shape-A JSON blob -> list[ShapContribution], curated via feature_map."""
     try:
         env = ShapEnvelopeShapeA.model_validate(blob)
     except Exception as exc:
@@ -119,6 +124,22 @@ def split_contributions(
     return helping, hurting
 
 
+def _parse_blob(blob: Any) -> tuple[list[ShapContribution], float | None]:
+    """Parse a shap_values blob into contributions + base_value, auto-detecting format."""
+    base_value: float | None = None
+    if isinstance(blob, list):
+        contributions = parse_xgboost_drivers(blob)
+    elif isinstance(blob, dict):
+        if "top_drivers" in blob and isinstance(blob["top_drivers"], list):
+            contributions = parse_xgboost_drivers(blob["top_drivers"])
+        else:
+            contributions = parse_shape_a(blob)
+        base_value = blob.get("base_value")
+    else:
+        raise ShapParseError(f"unrecognised shap_values format, got {type(blob).__name__}")
+    return contributions, base_value
+
+
 async def get_score_explanation_from_db(
     user_id: str,
     auth: AuthContext,
@@ -144,26 +165,20 @@ async def get_score_explanation_from_db(
     if row is None:
         raise ShapParseError(f"no score row found for user_id={user_id!r}")
 
-    if row.shap_values is None or (isinstance(row.shap_values, dict) and len(row.shap_values) == 0):
+    if row.shap_values is None or (isinstance(row.shap_values, dict) and len(row.shap_values) == 0) or (isinstance(row.shap_values, list) and len(row.shap_values) == 0):
         raise ShapParseError(f"no SHAP values computed yet for user_id={user_id!r}")
 
-    blob = row.shap_values
-    if isinstance(blob, list):
-        contributions = parse_xgboost_drivers(blob)
-    elif isinstance(blob, dict):
-        contributions = parse_shape_a(blob)
-    else:
-        raise ShapParseError(f"unrecognised shap_values format for user_id={user_id!r}")
+    contributions, base_value = _parse_blob(row.shap_values)
     helping, hurting = split_contributions(contributions)
     return ScoreExplanationResult(
         tool="get_score_explanation",
         user_id=user_id,
         acs_score=float(row.acs_score),
         as_of=_to_utc(row.created_at) if isinstance(row.created_at, datetime) else datetime.fromtimestamp(0, tz=timezone.utc),
-        model_version=str(row.model_version),
+        model_version=row.model_version or "",
         top_helping=helping,
         top_hurting=hurting,
-        base_value=blob.get("base_value"),
+        base_value=base_value,
     )
 
 
@@ -177,16 +192,15 @@ async def get_score_explanation_from_mock(
     if user_id not in mock_fixtures:
         raise ShapParseError(f"no mock fixture for user_id={user_id!r}")
     fx = mock_fixtures[user_id]
-    blob = fx["shap_values"]
-    contributions = parse_shape_a(blob)
+    contributions, base_value = _parse_blob(fx["shap_values"])
     helping, hurting = split_contributions(contributions)
     return ScoreExplanationResult(
         tool="get_score_explanation",
         user_id=user_id,
         acs_score=float(fx["acs_score"]),
         as_of=fx["as_of"],
-        model_version=str(fx["model_version"]),
+        model_version=fx.get("model_version", ""),
         top_helping=helping,
         top_hurting=hurting,
-        base_value=blob.get("base_value"),
+        base_value=base_value,
     )

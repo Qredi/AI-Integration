@@ -6,7 +6,7 @@ verifies the disclaimer is present in the final output.
 
 Phrasings reflect the confirmed facts:
   * ACS score is 0-100, higher is better.
-  * Score recalculated daily (nightly batch) → "as of <scores.created_at>".
+  * Score timestamp reflects the last scoring run for this user.
   * Amounts are in IDR (QRIS context).
 """
 from __future__ import annotations
@@ -30,8 +30,8 @@ HARD RULES (must obey):
    or "your score will increase by N".
 3. All amounts are Indonesian Rupiah (IDR). Format large amounts conversationally:
    "Rp 1.2 jt" (1.2 juta), "Rp 350 rb" (350 ribu), or the full number for precision.
-4. ACS score is 0-100, higher is better. The data is recomputed daily overnight;
-   phrase recency as "based on data through <as_of date - 1 day>".
+4. ACS score is 0-100, higher is better. Phrase recency as
+   "based on data through <as_of>".
 5. For ANY question outside these three scopes — loans, repayments, lender info,
    other businesses' data, deleting/editing records, or non-financial topics —
    respond with ONLY the OFF_TOPIC template verbatim. Never attempt to answer.

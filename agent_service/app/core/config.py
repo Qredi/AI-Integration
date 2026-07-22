@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     env: Literal["dev", "staging", "prod"] = "dev"
 
     # ── Database (read-only role DSN in prod) ───────────────────
-    database_url: str = "postgresql+asyncpg://agent_ro:agent_ro@localhost:5432/qredi"
+    database_url: str = "postgresql+asyncpg://agent_readonly:agent_ro@localhost:5432/qredi"
     transactions_table: str = "qris_transactions"
     scores_table: str = "scores"
     analytics_transaction_type: str = "PAYMENT"

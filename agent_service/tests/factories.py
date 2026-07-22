@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 # ── A mock shap_values blob in shape A (parallel arrays) ──────
-# Sign convention: positive shap pushes acs_score UP.
+# Sign convention: positive shap pushes PD up (hurts acs_score).
 SHAP_BLOB_A = {
     "features": [
         "total_income_proxy",
@@ -58,6 +58,16 @@ SHAP_BLOB_BAD_DIR = {
     "score_direction": "lower_is_better",
 }
 
+# A blob in the xgboost list-of-objects format (top_drivers from technical_explanation).
+SHAP_BLOB_XGBOOST_LIST = [
+    {"feature": "total_income_proxy", "shap_contribution": -2.40, "direction": "positive", "raw_value": 5500000.0},
+    {"feature": "avg_ticket_size", "shap_contribution": -1.85, "direction": "positive", "raw_value": 125000.0},
+    {"feature": "fraud_flag_rate", "shap_contribution": +2.10, "direction": "negative", "raw_value": 0.05},
+    {"feature": "tenure_months", "shap_contribution": -0.35, "direction": "positive", "raw_value": 24.0},
+    {"feature": "refund_rate", "shap_contribution": +0.15, "direction": "negative", "raw_value": 0.02},
+    {"feature": "unique_customer_ratio", "shap_contribution": -0.20, "direction": "positive", "raw_value": 0.35},
+]
+
 
 def mock_score_fixtures() -> dict[str, dict]:
     """Return the {user_id: score_row} map the mock score provider reads."""
@@ -72,6 +82,12 @@ def mock_score_fixtures() -> dict[str, dict]:
         "acs_score": 41.0,
             "shap_values": SHAP_BLOB_B,
             "model_version": "0.1.0-mock",
+            "as_of": datetime(2026, 7, 12, 3, 0, 0, tzinfo=timezone.utc),
+        },
+    "user-C": {
+            "acs_score": 78.0,
+            "shap_values": SHAP_BLOB_XGBOOST_LIST,
+            "model_version": "v1_homecredit_bootstrap",
             "as_of": datetime(2026, 7, 12, 3, 0, 0, tzinfo=timezone.utc),
         },
     }

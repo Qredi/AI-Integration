@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class ShapEnvelopeShapeA(BaseModel):
-    """The JSONB blob stored in ``scores.shap_values``.
+    """The JSON blob stored in ``scores.shap_values``.
 
     Parallel-array form (shape A). Adapter asserts all three arrays have
     equal length so a producer-side column reorder / length mismatch fails
@@ -44,7 +44,7 @@ class ShapEnvelopeShapeA(BaseModel):
 
     features: list[str] = Field(..., description="Raw model feature names, in fixed order.")
     values: list[float | None] = Field(..., description="Current feature value for this user.")
-    shap: list[float] = Field(..., description="Signed SHAP value; positive pushes acs_score up.")
+    shap: list[float] = Field(..., description="Signed SHAP value; positive pushes probability-of-default up (hurts acs_score).")
     score_direction: Literal["higher_is_better", "lower_is_better"] = Field(
         default="higher_is_better",
         description="Score monotonicity. Must be higher_is_better per contract.",
