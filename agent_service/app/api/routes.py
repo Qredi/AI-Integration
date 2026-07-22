@@ -3,14 +3,18 @@
 Per-request flow:
   1. authenticate -> AuthContext (dev-only seam today)
   2. assert UMKM role
-  3. rate-limit per user_id (slowapi token bucket)
+  3. rate-limit per user_id (in-memory token bucket)
   4. borrow an async DB session (always — transaction tools need it)
   5. run the agent
   6. emit an audit log line (TODO: write to audit_log table — see AGENTS.md)
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+import time
+from collections import defaultdict
+from typing import Dict, List
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
@@ -24,34 +28,41 @@ log = get_logger("api")
 
 router = APIRouter()
 
-# ── rate limiting ────────────────────────────────────────────
-# slowapi limiter, keyed by X-User-Id header (not IP — credit-score chatbots
-# are tempting targets for gaming). Fail-open if slowapi is not installed,
-# but warn loudly so the operator knows rate-limiting is OFF.
-try:
-    from slowapi import Limiter
-    from slowapi.util import get_remote_address
+# ── rate limiting (in-memory, per-user token bucket) ─────────
+# Keyed by X-User-Id header (not IP — credit-score chatbots are
+# tempting targets for gaming). Fail-open if slowapi is not installed.
+# This is a simple sliding-window counter, NOT slowapi's decorator,
+# because slowapi's @limiter.limit() decorator breaks FastAPI's body
+# parameter introspection (the wrapper hides the original signature,
+# causing 422 "Field required" on the ChatRequest body).
 
-    def _get_user_key(req: Request) -> str:
-        return req.headers.get("X-User-Id") or get_remote_address(req)
-
-    limiter = Limiter(key_func=_get_user_key)
-except Exception as exc:  # pragma: no cover - optional dep
-    limiter = None  # type: ignore[assignment]
-    log.warning("slowapi unavailable; rate-limiting disabled (%s)", exc)
+_rate_buckets: Dict[str, List[float]] = defaultdict(list)
 
 
-def _rate_limit():
-    if limiter is not None:
-        return limiter.limit(f"{get_settings().rate_limit_per_min}/minute")
-    return lambda f: f
+def _check_rate_limit(request: Request, settings: Settings = Depends(get_settings)) -> None:
+    user_id = request.headers.get("X-User-Id", "")
+    if not user_id:
+        return
+    now = time.monotonic()
+    window = 60.0
+    limit = settings.rate_limit_per_min
+    bucket = _rate_buckets[user_id]
+    _rate_buckets[user_id] = [t for t in bucket if now - t < window]
+    if len(_rate_buckets[user_id]) >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded: {limit} requests per minute.",
+        )
+    _rate_buckets[user_id].append(now)
 
 
 @router.post("/chat", response_model=ChatTurnResult)
 async def chat(
     body: ChatRequest,
+    request: Request,
     auth: AuthContext = Depends(auth_dep),
     settings: Settings = Depends(get_settings),
+    _rl: None = Depends(_check_rate_limit),
 ):
     # Only business owners (UMKM) may use the assistant.
     auth.assert_umkm()

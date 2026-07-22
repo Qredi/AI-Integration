@@ -73,18 +73,18 @@ def mock_score_fixtures() -> dict[str, dict]:
     """Return the {user_id: score_row} map the mock score provider reads."""
     return {
         "user-A": {
-        "acs_score": 78.0,
-        "shap_values": SHAP_BLOB_A,
-        "model_version": "0.1.0-mock",
-        "as_of": datetime(2026, 7, 12, 3, 0, 0, tzinfo=timezone.utc),
-    },
-    "user-B": {
-        "acs_score": 41.0,
+            "acs_score": 78.0,
+            "shap_values": SHAP_BLOB_A,
+            "model_version": "0.1.0-mock",
+            "as_of": datetime(2026, 7, 12, 3, 0, 0, tzinfo=timezone.utc),
+        },
+        "user-B": {
+            "acs_score": 41.0,
             "shap_values": SHAP_BLOB_B,
             "model_version": "0.1.0-mock",
             "as_of": datetime(2026, 7, 12, 3, 0, 0, tzinfo=timezone.utc),
         },
-    "user-C": {
+        "user-C": {
             "acs_score": 78.0,
             "shap_values": SHAP_BLOB_XGBOOST_LIST,
             "model_version": "v1_homecredit_bootstrap",

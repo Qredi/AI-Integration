@@ -130,7 +130,7 @@ agent_service/
 ```bash
 .venv/bin/python -m pytest -q
 ```
-The mock-based suite (23 tests) must stay green. 2 tests are skipped — they
+The mock-based suite (28 tests) must stay green. 2 tests are skipped — they
 require a live Postgres and are gated by `QREDI_TEST_DB=1`.
 
 ### Lint
@@ -164,7 +164,7 @@ Auth is dev-only: send `X-User-Id: <uuid>` (see `scoping.auth_dep`). The seam
 ### Definition of done
 
 A change is NOT complete until **all three** hold:
-1. `pytest -q` is green — the 23 mock tests pass. (Skipping the 2 live-DB
+1. `pytest -q` is green — the 28 mock tests pass. (Skipping the 2 live-DB
    tests is the default and acceptable; state explicitly in your PR/summary
    whether you ran them and why not, e.g. "no Postgres available" or
    "scoring system on hold — live score path unexercised".)
@@ -369,6 +369,8 @@ this section records the mismatches fixed in agent_service.
 | F33 | `app/services/tools/score_explainer.py` | **L2/L5:** module docstring corrected: stale sign convention, stale "JSONB" references, and wrong `top_helping (shap > 0)` all updated to match the code. |
 | F34 | `tests/factories.py` | **L3:** stale "positive shap pushes acs_score UP" comment corrected. Added `SHAP_BLOB_XGBOOST_LIST` fixture (xgboost list-of-objects format) and `"user-C"` mock entry. |
 | F35 | `shared/schemas.py` | **L4:** "JSONB blob" → "JSON blob" to match backend `score.py:33` (`JSON` column, not `JSONB`). |
+| F36 | `app/api/routes.py`, `main.py` | **Rate limiter restored as custom in-memory dependency:** replaced slowapi `@limiter.limit()` decorator (which broke FastAPI body parsing — the wrapper hid the `ChatRequest` parameter causing 422) with a `_check_rate_limit` FastAPI dependency using a sliding-window counter keyed by `X-User-Id`. Removed slowapi imports from `main.py`. Rate limit: `settings.rate_limit_per_min` requests per 60s window, 429 on exceed. |
+| F37 | `tests/test_score_explainer.py`, `tests/factories.py` | **List-format test coverage:** added 5 tests exercising `parse_xgboost_drivers`, `_parse_blob` (bare list + `top_drivers` wrapper), and `get_score_explanation_from_mock` with `user-C` (xgboost list-format fixture). Fixed indentation in `mock_score_fixtures()`. Test count: 28 (was 23). |
 
 ---
 

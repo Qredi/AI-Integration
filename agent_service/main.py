@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager  # noqa: E402
 
 from fastapi import FastAPI  # noqa: E402
 
-from app.api.routes import router, limiter  # noqa: E402
+from app.api.routes import router  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
 from app.core.logging import configure_logging, get_logger  # noqa: E402
 
@@ -31,12 +31,6 @@ def create_app() -> FastAPI:
         yield
 
     app = FastAPI(title="Qredi Agent Service", version="0.1.0", lifespan=lifespan)
-    if limiter is not None:
-        from slowapi import _rate_limit_exceeded_handler
-        from slowapi.errors import RateLimitExceeded
-
-        app.state.limiter = limiter
-        app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore
     app.include_router(router)
     return app
 

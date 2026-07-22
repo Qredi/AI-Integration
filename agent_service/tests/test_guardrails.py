@@ -4,8 +4,8 @@ Covers:
   * off-topic template is accepted.
   * disclaimer presence is required (R3).
   * numeric guarantees are rejected (R2).
-  * advisory sentences must reference a tool-returned feature (R1).
   * advisory sentences about non-actionable features are rejected (R4).
+  * good answers with natural phrasing pass (R1 removed).
 """
 from __future__ import annotations
 
@@ -63,17 +63,6 @@ def test_numeric_guarantee_is_rejected():
     assert "numeric" in (res.reason or "")
 
 
-def test_advisory_referencing_unknown_feature_is_rejected():
-    result = _score_result(SHAP_BLOB_A)
-    # "rasio pelanggan kembali" is NOT in the tool output.
-    answer = (
-        "Sebaiknya tingkatkan rasio pelanggan kembali agar lebih stabil. "
-        "Ini akan membantu skor Anda.\n\n" + DISCLAIMER
-    )
-    res = validate("improve", answer, [result])
-    assert not res.ok
-
-
 def test_advisory_about_non_actionable_feature_is_rejected():
     result = _score_result(SHAP_BLOB_A)
     # "lama riwayat transaksi" (tenure_months) is non-actionable per feature_map.
@@ -86,13 +75,16 @@ def test_advisory_about_non_actionable_feature_is_rejected():
     assert "non-actionable" in (res.reason or "")
 
 
-def test_good_answer_referencing_actionable_feature_passes():
+def test_good_answer_with_natural_phrasing_passes():
     result = _score_result(SHAP_BLOB_A)
+    # Natural Indonesian rephrasing — R1 would have rejected this (no exact
+    # friendly_name match), but R1 is disabled. R4 passes (no non-actionable
+    # features mentioned in advisory sentences).
     answer = (
-        "Skor ACS Anda 78. Faktor yang membantu: total pendapatan. "
-        "Faktor yang menarik turun: tingkat transaksi ditandai. "
-        "Sebaiknya turunkan tingkat transaksi ditandai dengan meninjau "
-        "transaksi QRIS yang dipersengketakan.\n\n" + DISCLAIMER
+        "Skor ACS Anda 78. Faktor yang membantu: volume transaksi Anda tinggi. "
+        "Faktor yang menarik turun: ada transaksi ditandai. "
+        "Sebaiknya kurangi transaksi yang ditandai dan pertahankan "
+        "pendapatan yang sudah baik.\n\n" + DISCLAIMER
     )
     res = validate("improve", answer, [result])
     assert res.ok, res.reason

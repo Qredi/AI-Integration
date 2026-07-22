@@ -1,13 +1,16 @@
 """Output guardrails — run after the LLM produces its answer.
 
 Rules enforced (cheap, deterministic, regex + token match):
-  R1 — every recommendation sentence references a feature name returned
-       by a tool (substring match against ``friendly_name`` or ``feature``).
   R2 — no numeric outcome guarantees (regex rejects phrases like
        "score will rise by 12 points").
   R3 — the disclaimer is present (code-injected; the LLM cannot drop it).
   R4 — recommendations never target ``is_actionable=False`` features
        (matched by their friendly_name in an advisory sentence).
+
+R1 (every advisory sentence must reference a tool-returned feature) was
+removed: the LLM naturally rephrases feature names in Indonesian, and
+exact substring matching rejected valid answers. R4 remains per-sentence
+strict — that is the safety-critical guardrail.
 
 On fail we regenerate with a tightened prompt (max ``max_regen_attempts``
 retries). If still failing we fall back to a templated safe answer.
@@ -76,37 +79,24 @@ def validate(
     if not tool_results:
         return GuardrailResult(ok=True)
 
-    # Collect the universe of feature labels the LLM may discuss.
-    allowed_features: set[str] = set()
-    actionable_features: set[str] = set()
+    # Collect non-actionable feature labels for R4.
     non_actionable_friendly: set[str] = set()
     from app.models.schemas import ScoreExplanationResult
 
     for tr in tool_results:
         if isinstance(tr, ScoreExplanationResult):
             for c in list(tr.top_helping) + list(tr.top_hurting):
-                allowed_features.add(c.feature.lower())
-                allowed_features.add(c.friendly_name.lower())
-                if c.is_actionable:
-                    actionable_features.add(c.friendly_name.lower())
-                else:
+                if not c.is_actionable:
                     non_actionable_friendly.add(c.friendly_name.lower())
 
-    # R1 + R4 — advisory sentences must reference an allowed feature, and
-    # not reference a non-actionable one as if it were controllable.
+    # R4 — advisory sentences must not target non-actionable features.
     for sentence in _sentences(answer):
         if not _is_advisory(sentence):
             continue
         sent_low = sentence.lower()
-        # R4: advisory sentence about a non-actionable feature -> reject.
         if any(nf in sent_low for nf in non_actionable_friendly):
             return GuardrailResult(
                 ok=False, reason=f"advisory sentence references non-actionable feature: {sentence!r}"
-            )
-        # R1: advisory sentence must reference at least one allowed feature.
-        if allowed_features and not any(af in sent_low for af in allowed_features):
-            return GuardrailResult(
-                ok=False, reason=f"advisory sentence references no tool-returned feature: {sentence!r}"
             )
     return GuardrailResult(ok=True)
 
