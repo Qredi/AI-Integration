@@ -406,6 +406,7 @@ class ACSInferenceService:
         self.qris_repo = QrisTransactionRepository(db_session)
         self.loan_repo = LoanOutcomeRepository(db_session)
         self.model = model or ACSModel()
+        # TODO: If next phase, implement this
         self.transaction_window_months = transaction_window_months
 
     def build_feature_vector(self, user_id: UUID) -> FeatureResult:
