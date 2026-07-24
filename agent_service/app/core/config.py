@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     max_tokens_per_turn: int = 1500
     statement_timeout_s: int = 5
     max_regen_attempts: int = 2
+    history_max_turns: int = 10
 
     # ── Score provider ("mock" reads canned fixtures; used in tests) ──
     score_provider: Literal["db", "mock"] = "db"

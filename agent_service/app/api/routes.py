@@ -72,15 +72,16 @@ async def chat(
     # `async with` guarantees the session closes even if connection
     # acquisition or the agent run raises. A session is always needed —
     # transaction tools query the DB regardless of score_provider.
+    history = body.history[-settings.history_max_turns :] if body.history else []
     async with sessionmaker() as db:
         deps = AgentDependencies(settings=settings, llm=llm, auth=auth, db=db)
         agent = Agent(deps)
-        result = await agent.run(body.question)
+        result = await agent.run(body.question, history=history)
 
     # TODO: write to audit_log table (fire-and-forget background task).
     log.info(
-        "audit user=%s action=chat_turn intent=%s tools=%s model_version=%s",
-        auth.user_id, result.intent, result.tools_called, result.model_version,
+        "audit user=%s action=chat_turn intent=%s tools=%s model_version=%s history_len=%d",
+        auth.user_id, result.intent, result.tools_called, result.model_version, len(history),
     )
 
     return result

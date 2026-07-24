@@ -13,11 +13,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 # ── Intent classification ────────────────────────────────────
-Intent = Literal["metrics", "score", "improve", "off_topic"]
+Intent = Literal["metrics", "score", "improve", "general", "off_topic"]
 
 
 # ── Transaction-metrics tool outputs ─────────────────────────
@@ -85,9 +85,29 @@ class ScoreExplanationResult(ToolResult):
     base_value: float | None = None
 
 
+# ── Chat history (frontend-managed conversational context) ───
+class ChatMessage(BaseModel):
+    """One turn of prior conversation, sent by the frontend.
+
+    The frontend owns the message list (no server-side session storage) and
+    sends the last N turns with every request. ``role`` is restricted to
+    ``user``/``assistant`` — never ``system`` — so a client cannot inject or
+    override the code-controlled system prompt.
+    """
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+    @model_validator(mode="after")
+    def _strip(self) -> ChatMessage:
+        self.content = self.content.strip()
+        return self
+
+
 # ── Request / Response ────────────────────────────────────────
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    history: list[ChatMessage] = Field(default_factory=list)
 
 
 class ChatTurnResult(BaseModel):

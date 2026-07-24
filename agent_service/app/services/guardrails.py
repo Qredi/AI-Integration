@@ -33,6 +33,37 @@ _NUMERIC_GUARANTEE_RE = re.compile(
 # Sentence-level split that keeps both Latin and Bahasa punctuation.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。])\s+")
 
+# Markdown modifiers that must be stripped (the frontend renders plain text).
+# Order matters: strip ** before *, and __ before single _ (left intact).
+_MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
+_MD_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", re.DOTALL)
+_MD_UNDERLINE_RE = re.compile(r"__(.+?)__", re.DOTALL)
+_MD_CODE_RE = re.compile(r"`(.+?)`", re.DOTALL)
+_MD_HEADER_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+_MD_BULLET_RE = re.compile(r"^\s*[-*+]\s+", re.MULTILINE)
+_MD_NUMBER_RE = re.compile(r"^\s*\d+\.\s+", re.MULTILINE)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_QUOTE_RE = re.compile(r"^>\s?", re.MULTILINE)
+
+
+def strip_markdown(text: str) -> str:
+    """Remove markdown formatting so answers render cleanly as plain text.
+
+    Idempotent. Runs after the LLM produces its answer, before the disclaimer
+    is injected. Single underscores inside words (e.g. total_income_proxy) are
+    preserved — only ``__underline__`` is stripped.
+    """
+    text = _MD_BOLD_RE.sub(r"\1", text)
+    text = _MD_UNDERLINE_RE.sub(r"\1", text)
+    text = _MD_ITALIC_RE.sub(r"\1", text)
+    text = _MD_CODE_RE.sub(r"\1", text)
+    text = _MD_LINK_RE.sub(r"\1", text)
+    text = _MD_HEADER_RE.sub("", text)
+    text = _MD_BULLET_RE.sub("", text)
+    text = _MD_NUMBER_RE.sub("", text)
+    text = _MD_QUOTE_RE.sub("", text)
+    return text
+
 
 @dataclass
 class GuardrailResult:
@@ -66,6 +97,13 @@ def validate(
         if "di luar cakupan" in answer:
             return GuardrailResult(ok=True)
         return GuardrailResult(ok=False, reason="off_topic answer missing template marker")
+
+    # General smalltalk answers are template-only (no disclaimer expected);
+    # ensure the greeting/help marker is present — they bypass other checks.
+    if intent == "general":
+        if any(m in answer for m in ("Halo", "bisa membantu", "ingin Anda tanyakan")):
+            return GuardrailResult(ok=True)
+        return GuardrailResult(ok=False, reason="general answer missing template marker")
 
     # R3 — disclaimer must be present (it is code-injected; absence means
     # the LLM stripped it, which we refuse to ship).

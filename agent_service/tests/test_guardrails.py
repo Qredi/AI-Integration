@@ -12,8 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from app.models.schemas import ScoreExplanationResult
-from app.services.guardrails import inject_disclaimer, validate
-from app.services.prompts import DISCLAIMER, OFF_TOPIC_TEMPLATE
+from app.services.guardrails import inject_disclaimer, strip_markdown, validate
+from app.services.prompts import DISCLAIMER, GENERAL_TEMPLATE, OFF_TOPIC_TEMPLATE
 from app.services.tools.score_explainer import parse_shape_a, split_contributions
 from tests.factories import SHAP_BLOB_A
 
@@ -96,3 +96,43 @@ def test_inject_disclaimer_is_idempotent():
     twice = inject_disclaimer(once)
     assert once.endswith(DISCLAIMER)
     assert once == twice
+
+
+def test_general_template_passes():
+    res = validate("general", GENERAL_TEMPLATE, [])
+    assert res.ok
+
+
+def test_general_without_template_fails():
+    res = validate("general", "ya halo", [])
+    assert not res.ok
+
+
+def test_strip_markdown_removes_bold_italic_code_headers_lists():
+    raw = (
+        "## Ringkasan\n\n"
+        "Hari **terbanyak** adalah *Sabtu* dengan `18` transaksi:\n"
+        "- puncak pagi\n"
+        "* siang\n"
+        "1. total\n\n"
+        "Lihat [detail](http://x).\n"
+        "> catatan"
+    )
+    out = strip_markdown(raw)
+    assert "**" not in out
+    assert "*" not in out
+    assert "`" not in out
+    assert "#" not in out
+    assert "[detail]" not in out
+    assert "\n- " not in out
+    assert "1. total" not in out
+    assert "> catatan" not in out
+    assert "terbanyak" in out
+    assert "Sabtu" in out
+    assert "detail" in out
+
+
+def test_strip_markdown_preserves_single_underscore():
+    raw = "Faktor: total_income_proxy dan avg_ticket_size tinggi."
+    out = strip_markdown(raw)
+    assert out == raw

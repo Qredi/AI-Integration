@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from app.core.config import Settings
 from app.models.schemas import (
     BusiestDayResult,
+    ChatMessage,
     TransactionSummaryResult,
 )
 from app.services.agent import Agent, AgentDependencies
@@ -26,6 +27,34 @@ from app.services.scoping import AuthContext
 from app.services.tools import transactions as txn_mod
 from app.services.tools.score_explainer import ShapParseError
 from tests.factories import mock_score_fixtures
+
+
+# ── general smalltalk routes to GENERAL_TEMPLATE (no LLM, no tools) ──
+@pytest.mark.asyncio
+async def test_greeting_routes_to_general():
+    auth = AuthContext(user_id="user-A", role="umkm")
+    llm = FakeLLM([])  # should not be called — keyword pre-classifier handles it
+    agent = Agent(_deps(llm, auth))
+    result = await agent.run("halo!")
+
+    assert result.intent == "general"
+    assert result.tools_called == []
+    assert "bisa membantu" in result.answer  # GENERAL_TEMPLATE marker
+    assert "Catatan" not in result.answer  # no disclaimer for smalltalk
+    assert len(llm.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_greeting_with_score_keyword_routes_to_score():
+    auth = AuthContext(user_id="user-A", role="umkm")
+    canned = "Skor ACS Anda adalah 78. Faktor: total pendapatan tinggi."
+    llm = FakeLLM([canned])
+    agent = Agent(_deps(llm, auth))
+    result = await agent.run("halo, kenapa skor saya rendah?")
+
+    assert result.intent == "score"
+    assert "get_score_explanation" in result.tools_called
+    assert "Catatan" in result.answer
 
 
 class _Resp:
@@ -170,7 +199,75 @@ async def test_metrics_intent_returns_day(monkeypatch):
     assert "Sabtu" in result.answer
 
 
-# ── off_topic intent ────────────────────────────────────────
+# ── chat history is injected into the synthesis prompt ──────
+@pytest.mark.asyncio
+async def test_history_is_injected_into_synthesis(monkeypatch):
+    auth = AuthContext(user_id="user-A", role="umkm")
+
+    async def fake_busiest(user_id, auth, db, since=None, **kwargs):
+        return BusiestDayResult(
+            tool="get_busiest_day_of_week",
+            user_id=user_id,
+            day_of_week="Sabtu",
+            transaction_count=18,
+            share_of_total=0.36,
+        )
+
+    monkeypatch.setattr(txn_mod, "get_busiest_day_of_week", fake_busiest)
+
+    history = [
+        ChatMessage(role="user", content="Berapa skor ACS saya?"),
+        ChatMessage(role="assistant", content="Skor ACS Anda adalah 78."),
+    ]
+    canned = "Seperti yang kita bahas, hari transaksi terbanyak Anda adalah Sabtu."
+    llm = FakeLLM([canned])
+    agent = Agent(_deps(llm, auth))
+    result = await agent.run("hari apa saya paling banyak transaksi?", history=history)
+
+    assert result.intent == "metrics"
+    assert len(llm.calls) == 1
+    msgs = llm.calls[0]
+    # system-first, then history, then the current user turn
+    assert msgs[0]["role"] == "system"
+    assert msgs[1] == {"role": "user", "content": "Berapa skor ACS saya?"}
+    assert msgs[2] == {"role": "assistant", "content": "Skor ACS Anda adalah 78."}
+    assert msgs[-1]["role"] == "user"
+    assert "hari apa saya paling banyak transaksi?" in msgs[-1]["content"]
+
+
+# ── markdown is stripped from the LLM answer ─────────────────
+@pytest.mark.asyncio
+async def test_markdown_is_stripped_from_answer(monkeypatch):
+    auth = AuthContext(user_id="user-A", role="umkm")
+
+    async def fake_busiest(user_id, auth, db, since=None, **kwargs):
+        return BusiestDayResult(
+            tool="get_busiest_day_of_week",
+            user_id=user_id,
+            day_of_week="Sabtu",
+            transaction_count=18,
+            share_of_total=0.36,
+        )
+
+    monkeypatch.setattr(txn_mod, "get_busiest_day_of_week", fake_busiest)
+
+    canned = "## Ringkasan\n\nHari **terbanyak** adalah *Sabtu* dengan `18` transaksi:\n- puncak\n- total\n\n[Lihat](http://x). Faktor: total_income_proxy tinggi."
+    llm = FakeLLM([canned])
+    agent = Agent(_deps(llm, auth))
+    result = await agent.run("hari apa saya paling banyak transaksi?")
+
+    assert result.intent == "metrics"
+    assert "**" not in result.answer
+    assert "*" not in result.answer
+    assert "`" not in result.answer
+    assert "#" not in result.answer
+    assert "[Lihat]" not in result.answer
+    assert "total_income_proxy" in result.answer  # single _ preserved
+    assert "Sabtu" in result.answer
+    assert "Catatan" in result.answer  # disclaimer still appended
+
+
+# ── off_topic intent ────────────────────────────────────────────────
 @pytest.mark.asyncio
 async def test_off_topic_returns_template():
     auth = AuthContext(user_id="user-A", role="umkm")

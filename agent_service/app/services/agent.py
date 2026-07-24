@@ -5,9 +5,10 @@ the graph is unit-testable node-by-node and the LLM is pluggable):
 
   START -> classify_intent
   classify_intent -> off_topic_respond       (intent == off_topic)
+  classify_intent -> general_respond         (intent == general)
   classify_intent -> tool_dispatch            (else)
   tool_dispatch -> synthesize
-  synthesize -> inject_disclaimer
+  synthesize -> strip_markdown -> (inject_disclaimer)  (disclaimer skipped for off_topic/general)
   inject_disclaimer -> validate
   validate -> END                            (ok, or attempts exhausted)
   validate -> synthesize                     (fail, attempts remain; tightened prompt)
@@ -32,14 +33,16 @@ from app.core.config import Settings
 from app.core.logging import get_logger
 from app.models.schemas import (
     AgentState,
+    ChatMessage,
     ChatTurnResult,
     Intent,
     ScoreExplanationResult,
     ToolResult,
 )
-from app.services.guardrails import inject_disclaimer, validate
+from app.services.guardrails import inject_disclaimer, strip_markdown, validate
 from app.services.prompts import (
     DISCLAIMER,
+    GENERAL_TEMPLATE,
     INTENT_CLASSIFIER_PROMPT,
     OFF_TOPIC_TEMPLATE,
     SYSTEM_PROMPT,
@@ -88,6 +91,11 @@ _KEYWORDS: dict[Intent, tuple[str, ...]] = {
         "hapus", "delete", "edit", "ubah", "lender", "peminjam", "pinjam",
         "repayment", "cicilan", "match", "pasangan", "lain", "other user",
     ),
+    "general": (
+        "halo", "hai", "hi", "hello", "selamat", "pagi", "siang", "sore",
+        "malam", "apa kabar", "terima kasih", "makasih", "thanks",
+        "thank you", "hey",
+    ),
 }
 
 # Keyword -> tool dispatch table. Each entry is (trigger_keywords, tool_name).
@@ -118,6 +126,10 @@ def _keyword_intent(question: str) -> Intent | None:
         return "score"
     if any(k in low for k in _KEYWORDS["metrics"]):
         return "metrics"
+    # general runs LAST so "halo, bagaimana cara meningkatkan skor?" still
+    # routes to improve, not general.
+    if any(k in low for k in _KEYWORDS["general"]):
+        return "general"
     return None
 
 
@@ -148,17 +160,17 @@ class Agent:
                 ]
             )
             label = _content(response).strip().lower().split()[0]
-            for allowed in ("metrics", "score", "improve", "off_topic"):
+            for allowed in ("metrics", "score", "improve", "general", "off_topic"):
                 if label.startswith(allowed):
                     return allowed  # type: ignore[return-value]
         except Exception as exc:  # noqa: BLE001 - classifier must never crash the turn
             log.warning("intent classifier failed: %s", exc)
-        return "off_topic"
+        return "general"
 
     # ── node: tool_dispatch ────────────────────────────────────
     async def tool_dispatch(self, intent: Intent, question: str) -> list[ToolResult]:
         results: list[ToolResult] = []
-        if intent == "off_topic":
+        if intent in ("off_topic", "general"):
             return results
 
         if intent == "score" or intent == "improve":
@@ -245,10 +257,17 @@ class Agent:
 
     # ── node: synthesize ────────────────────────────────────────
     async def synthesize(
-        self, question: str, intent: Intent, tool_results: list[ToolResult], tightened: bool
+        self,
+        question: str,
+        intent: Intent,
+        tool_results: list[ToolResult],
+        tightened: bool,
+        history: list[ChatMessage] | None = None,
     ) -> str:
         if intent == "off_topic":
             return OFF_TOPIC_TEMPLATE
+        if intent == "general":
+            return GENERAL_TEMPLATE
 
         context_block = self._render_tool_context(tool_results)
         extra = (
@@ -262,12 +281,11 @@ class Agent:
             f"Tool results (JSON, authoritative — do not invent beyond these):\n{context_block}"
             f"{extra}"
         )
-        response = await self.d.llm.ainvoke(
-            [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ]
-        )
+        messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if history:
+            messages.extend({"role": m.role, "content": m.content} for m in history)
+        messages.append({"role": "user", "content": user_prompt})
+        response = await self.d.llm.ainvoke(messages)
         return _content(response)
 
     def _render_tool_context(self, tool_results: list[ToolResult]) -> str:
@@ -278,7 +296,7 @@ class Agent:
         return "\n\n".join(blocks) if blocks else "(no tool results)"
 
     # ── orchestrator entry ──────────────────────────────────────
-    async def run(self, question: str) -> ChatTurnResult:
+    async def run(self, question: str, history: list[ChatMessage] | None = None) -> ChatTurnResult:
         state = AgentState(question=question, user_id=self.d.auth.user_id)
 
         intent = await self.classify_intent(question)
@@ -288,8 +306,9 @@ class Agent:
         tool_results = await self.tool_dispatch(intent, question)
         state.tool_results = tool_results
 
-        answer = await self.synthesize(question, intent, tool_results, tightened=False)
-        if intent != "off_topic":
+        answer = await self.synthesize(question, intent, tool_results, tightened=False, history=history)
+        answer = strip_markdown(answer)
+        if intent not in ("off_topic", "general"):
             answer = inject_disclaimer(answer)
 
         # validate + regenerate
@@ -298,8 +317,9 @@ class Agent:
         while not guard.ok and attempt < self.d.settings.max_regen_attempts:
             attempt += 1
             log.warning("guardrail fail (%s) attempt=%d — regenerating", guard.reason, attempt)
-            answer = await self.synthesize(question, intent, tool_results, tightened=True)
-            if intent != "off_topic":
+            answer = await self.synthesize(question, intent, tool_results, tightened=True, history=history)
+            answer = strip_markdown(answer)
+            if intent not in ("off_topic", "general"):
                 answer = inject_disclaimer(answer)
             state.last_guardrail_reason = guard.reason
             guard = validate(intent, answer, tool_results)
@@ -308,11 +328,16 @@ class Agent:
 
         if not guard.ok:
             # Safe fallback rather than ship a rule-violating answer.
-            answer = OFF_TOPIC_TEMPLATE if intent == "off_topic" else (
-                "Maaf, saya tidak dapat menyusun jawaban yang memenuhi pedoman keamanan. "
-                "Silakan coba pertanyaan yang lebih spesifik tentang transaksi atau skor ACS Anda.\n\n"
-                + DISCLAIMER
-            )
+            if intent == "off_topic":
+                answer = OFF_TOPIC_TEMPLATE
+            elif intent == "general":
+                answer = GENERAL_TEMPLATE
+            else:
+                answer = (
+                    "Maaf, saya tidak dapat menyusun jawaban yang memenuhi pedoman keamanan. "
+                    "Silakan coba pertanyaan yang lebih spesifik tentang transaksi atau skor ACS Anda.\n\n"
+                    + DISCLAIMER
+                )
 
         state.answer = answer
         return self._to_result(state, answer, tool_results)

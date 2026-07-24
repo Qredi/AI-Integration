@@ -76,12 +76,12 @@ agent_service/
   app/
     __init__.py
     api/
-      routes.py                POST /chat; rate limiter; session lifecycle
+      routes.py                POST /chat; rate limiter; session lifecycle; history cap
     core/
       config.py                pydantic-settings Settings + singleton
       logging.py               stdlib logging wrapper
     models/
-      schemas.py               ALL pydantic I/O types (tools return these)
+      schemas.py               ALL pydantic I/O types (tools return these); ChatMessage + ChatRequest.history
     services/
       agent.py                 the graph: classify -> dispatch -> synth -> guard
       llm.py                   LLM factory + cached singleton (get_llm)
@@ -216,7 +216,14 @@ blocks you, flag it rather than papering over it.
   to a safe template.
 - **Keyword pre-classifier.** `agent._keyword_intent` routes obvious cases
   before the LLM classifier (B5 mitigation: do not let a weak DeepSeek Flash
-  mis-route). The LLM classifier is the fallback and overrides.
+  mis-route). The LLM classifier is the fallback and overrides. Intent is now
+  a 5-way label: `metrics | score | improve | general | off_topic`. Keyword
+  order in `_keyword_intent` matters: `off_topic` is checked first (dangerous
+  topics always refuse), then `improve`/`score`/`metrics`, then `general`
+  last (so "halo, bagaimana cara meningkatkan skor?" still routes to `improve`,
+  not `general`). The LLM classifier's final fallback is `general` (not
+  `off_topic`) — an uncategorizable question gets a friendly "how can I help?"
+  instead of a refusal.
 - **Score explainer: multi-format SHAP parser.** `score_explainer._parse_blob`
   auto-detects the format of `scores.shap_values` and routes to the correct
   adapter:
@@ -246,6 +253,45 @@ blocks you, flag it rather than papering over it.
   to `BaseMessage` objects without updating `FakeLLM` and the `_content`
   helper in `agent.py`; a silent type drift here passes the mock suite (the
   fake accepts anything) but fails against the real provider.
+- **Chat history (frontend-managed, condensed into the prompt).** The
+  frontend owns the message list and sends the last N turns with every
+  request as `ChatRequest.history: list[ChatMessage]` (`role` is
+  `Literal["user","assistant"]` — **never `system`**, so a client cannot
+  inject or override the code-controlled system prompt). `routes.py` caps
+  the list at `settings.history_max_turns` (default 10) at the HTTP
+  boundary. `Agent.run(question, history=...)` forwards history to
+  `synthesize` on **both** the initial and the guardrail-regen calls.
+  `synthesize` builds the LLM message list **system-first**, then the
+  history dicts, then the current user turn — preserving the §4 "LLM call
+  shape" invariant (still `list[dict]`, no `BaseMessage`). History is **not**
+  passed to `classify_intent` (intent is per-question, stays cheap). The
+  off-topic path returns its template before the LLM is consulted, so
+  history is simply unused there. No DB/session/table changes, no
+  `xgboost_service` impact. The `ChatMessage` model strips+validates
+  `content` (`min_length=1`, `max_length=4000`) so a client cannot bloat a
+  single turn or send an empty message.
+- **General smalltalk intent (`general`).** Greetings, thanks, and
+  conversational messages route to a new `general` intent and get the
+  `GENERAL_TEMPLATE` reply (warm, short, no disclaimer — the disclaimer is
+  financial-advice boilerplate that reads oddly on smalltalk, so
+  `inject_disclaimer` is skipped for `general` just as it is for `off_topic`).
+  `tool_dispatch` returns `[]` for `general`; `synthesize` returns
+  `GENERAL_TEMPLATE` before the LLM is consulted, so keyword-matched
+  greetings never cost an LLM call. The dangerous `off_topic` keywords still
+  short-circuit to the refusal template, so loans/deletes/other-users' data
+  remain blocked. This is **always-on** (not dev-gated) — it is friendlier
+  UX with no safety trade-off.
+- **Markdown is stripped from answers (the frontend renders plain text).**
+  `guardrails.strip_markdown` runs after every `synthesize` call (initial
+  and regen), before `inject_disclaimer`. It removes `**bold**`, `*italic*`,
+  `` `code` ``, `__underline__`, `#` headers, `-`/`*`/`+` bullets, `1.`
+  numbered lists, `[text](url)` links (label kept), and `>` blockquotes.
+  Single underscores inside words are **preserved** (so SHAP feature names
+  like `total_income_proxy` survive). It is idempotent and a no-op on the
+  off-topic/general templates. SYSTEM_PROMPT rule 6 instructs the LLM not to
+  emit markdown in the first place; the sanitizer is the deterministic
+  backstop (sanitizer-only, no guardrail regen loop — markdown never fails a
+  turn, it is just removed).
 
 ---
 
@@ -308,10 +354,11 @@ Columns **not** accessed: `id`, `risk_level`, `confidence_score`,
 | `anthropic_api_key` | `None` | |
 | `openai_compatible_api_key` | `None` | API key for OpenAI-compatible endpoint (e.g. OpenCode Zen) |
 | `openai_compatible_base_url` | `None` | e.g. `https://opencode.ai/zen/v1` |
-| `rate_limit_per_min` | `10` | slowapi, keyed by `X-User-Id` |
+| `rate_limit_per_min` | `10` | custom in-memory sliding window, keyed by `X-User-Id` |
 | `max_tokens_per_turn` | `1500` | |
 | `statement_timeout_s` | `5` | per-connection PG setting |
 | `max_regen_attempts` | `2` | guardrail regeneration retries |
+| `history_max_turns` | `10` | caps `ChatRequest.history` at the HTTP boundary (last N turns kept) |
 | `score_provider` | `db` | `mock` reads `tests/factories` fixtures |
 
 `reset_settings_for_tests()` clears the Settings singleton **and** the cached
@@ -371,6 +418,62 @@ this section records the mismatches fixed in agent_service.
 | F35 | `shared/schemas.py` | **L4:** "JSONB blob" → "JSON blob" to match backend `score.py:33` (`JSON` column, not `JSONB`). |
 | F36 | `app/api/routes.py`, `main.py` | **Rate limiter restored as custom in-memory dependency:** replaced slowapi `@limiter.limit()` decorator (which broke FastAPI body parsing — the wrapper hid the `ChatRequest` parameter causing 422) with a `_check_rate_limit` FastAPI dependency using a sliding-window counter keyed by `X-User-Id`. Removed slowapi imports from `main.py`. Rate limit: `settings.rate_limit_per_min` requests per 60s window, 429 on exceed. |
 | F37 | `tests/test_score_explainer.py`, `tests/factories.py` | **List-format test coverage:** added 5 tests exercising `parse_xgboost_drivers`, `_parse_blob` (bare list + `top_drivers` wrapper), and `get_score_explanation_from_mock` with `user-C` (xgboost list-format fixture). Fixed indentation in `mock_score_fixtures()`. Test count: 28 (was 23). |
+
+---
+
+## 6.6 Chat history passthrough (frontend-managed conversation context)
+
+The frontend owns the message list and sends it with every request — no
+server-side session store, no DB writes, no `xgboost_service` impact. The
+agent accepts the list and injects it into the synthesis prompt as
+multi-turn context.
+
+| ID | File | Change |
+|---|---|---|
+| F38 | `app/models/schemas.py` | New `ChatMessage` model (`role: Literal["user","assistant"]` — never `system` — + `content` stripped, `min_length=1`, `max_length=4000`). `ChatRequest.history: list[ChatMessage] = Field(default_factory=list)`. Empty/unset history is byte-identical to the pre-feature request, so existing tests stay green. |
+| F38 | `app/services/agent.py` | `run(question, history=None)` forwards `history` to `synthesize` on both the initial call and the guardrail-regen call. `synthesize` builds the LLM message list **system-first**, then the history dicts (`{"role": m.role, "content": m.content}`), then the current user turn — still `list[dict]`, preserving the §4 "LLM call shape" invariant. `classify_intent` is NOT given history (per-question routing stays cheap). The off-topic path returns its template before the LLM is consulted, so history is unused there. |
+| F38 | `app/api/routes.py` | Caps `body.history` at `settings.history_max_turns` before calling `agent.run`; logs `history_len` in the audit line. |
+| F38 | `app/core/config.py`, `.env.example` | New `history_max_turns` setting (default `10`); added `HISTORY_MAX_TURNS=10` to `.env.example`. |
+| F38 | `tests/test_agent_golden.py` | New `test_history_is_injected_into_synthesis` — FakeLLM asserts system-first ordering and that history dicts appear between system and the current user turn. Test count: 29 (was 28). |
+
+**Frontend counterpart (cross-window, documented for completeness):** the
+`Qredi_Frontend` chat exposes `POST /api/chat` (a Next 16 Route Handler
+under `app/api/chat/route.ts`) that proxies to `AGENT_SERVICE_URL/chat`,
+injects `X-User-Id: $AGENT_DEV_USER_ID` (dev auth seam), forwards
+`{question, history}` (last `HISTORY_MAX_TURNS` turns), and returns just
+`{answer}`. The chatbot page (`app/(b2c)/myqredi/chatbot/page.tsx`) keeps
+`messages[]` in a `lib/chat-history.ts` `useSyncExternalStore` store backed
+by `localStorage` (survives reload; cross-tab sync; hydration-safe server
+snapshot = greeting). No CORS was added to the agent service — the Next
+Route Handler is the only allowed client, so the browser never calls the
+agent directly. When real auth lands, `AGENT_DEV_USER_ID` inside the Route
+Handler is replaced by the session's real UUID; the chatbot page and the
+agent stay unchanged.
+
+---
+
+## 6.7 Relaxed smalltalk routing + plain-text output (general intent + markdown stripping)
+
+Two related "make the bot less restrictive for development" changes, both
+**always-on** (not dev-gated): greetings/smalltalk no longer fall through to
+the off-topic refusal template, and answers never contain markdown the
+frontend can't render.
+
+| ID | File | Change |
+|---|---|---|
+| F39 | `app/models/schemas.py` | `Intent` extended to `Literal["metrics","score","improve","general","off_topic"]` (added `general`). |
+| F39 | `app/services/prompts.py` | New `GENERAL_TEMPLATE` (warm short greeting, no disclaimer). `SYSTEM_PROMPT` rule 6 forbids markdown formatting (`**bold**`, `*italic*`, `__underline__`, `` `code` ``, `#` headers, `-`/`*`/`+` bullets, `1.` lists, `[text](url)` links) — the frontend renders plain text. `INTENT_CLASSIFIER_PROMPT` gained a `general` label (greetings/smalltalk/thanks). |
+| F39 | `app/services/guardrails.py` | New `strip_markdown(text)` (idempotent regex sanitizer: strips the modifiers above, leaves single `_` inside words intact). New `general` branch in `validate` (template-marker check, mirrors `off_topic`, bypasses R2/R3/R4). |
+| F39 | `app/services/agent.py` | `_KEYWORDS["general"]` (halo/hai/selamat/terima kasih/etc.) checked **last** in `_keyword_intent` so substantive intents win. `classify_intent` allowed-labels add `general`; final fallback changed `off_topic` → `general` (uncategorizable → friendly help, not refusal). `tool_dispatch` returns `[]` for `general`. `synthesize` returns `GENERAL_TEMPLATE` for `general` (no LLM call). `run` calls `strip_markdown` after each `synthesize` and skips `inject_disclaimer` for `general` (and `off_topic`). Final fallback selects `GENERAL_TEMPLATE` for `general`. |
+| F39 | `tests/test_agent_golden.py` | New: `test_greeting_routes_to_general` (keyword route, no LLM call, no disclaimer), `test_greeting_with_score_keyword_routes_to_score` (proves `general` doesn't shadow `score`), `test_markdown_is_stripped_from_answer` (FakeLLM emits markdown → asserts none survives, single `_` preserved, disclaimer still appended). |
+| F39 | `tests/test_guardrails.py` | New: `test_general_template_passes`, `test_general_without_template_fails`, `test_strip_markdown_removes_bold_italic_code_headers_lists`, `test_strip_markdown_preserves_single_underscore`. Test count: 35 (was 29). |
+
+**Net behavior:** "halo" / "terima kasih" / "apa kabar" now get the
+`GENERAL_TEMPLATE` greeting instead of the off-topic refusal. Dangerous
+topics (loans, deletes, other users' data) still refuse via the `off_topic`
+keywords, which take precedence in `_keyword_intent`. No DB/session/table
+changes, no `xgboost_service` impact, no new Settings (always-on per
+design decision; revisit if strictness is later required in prod).
 
 ---
 
@@ -450,6 +553,20 @@ validators depend on `AuthContext`, not on how it was produced.
   (gated by `QREDI_TEST_DB=1`), and a golden agent test with the tool
   monkeypatched. Fake tool functions must accept `**kwargs` to absorb the
   `table_name` and `transaction_type` keyword arguments passed by the agent.
+- Chat-history injection is covered by
+  `test_history_is_injected_into_synthesis` (golden): it passes a 2-turn
+  `ChatMessage` history and asserts the recorded `FakeLLM.calls[0]` is
+  ordered system → history… → current user turn. When you change
+  `synthesize`'s message construction, update this assertion.
+- General smalltalk routing is covered by
+  `test_greeting_routes_to_general` (keyword route → `general`, no LLM call,
+  no disclaimer) and `test_greeting_with_score_keyword_routes_to_score`
+  (proves `general` doesn't shadow substantive intents). Markdown stripping
+  is covered by `test_markdown_is_stripped_from_answer` (golden, end-to-end)
+  and `test_strip_markdown_*` (unit, in `test_guardrails.py`). When you add a
+  new prompt/output path, ensure `strip_markdown` still runs after it and
+  that the `general`/`off_topic` templates contain no markdown (sanitizer is
+  a no-op there, but keep them clean).
 
 ---
 
