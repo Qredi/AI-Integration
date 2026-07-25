@@ -39,7 +39,7 @@ from app.models.schemas import (
     ScoreExplanationResult,
     ToolResult,
 )
-from app.services.guardrails import inject_disclaimer, strip_markdown, validate
+from app.services.guardrails import inject_disclaimer, validate
 from app.services.prompts import (
     DISCLAIMER,
     GENERAL_TEMPLATE,
@@ -307,7 +307,6 @@ class Agent:
         state.tool_results = tool_results
 
         answer = await self.synthesize(question, intent, tool_results, tightened=False, history=history)
-        answer = strip_markdown(answer)
         if intent not in ("off_topic", "general"):
             answer = inject_disclaimer(answer)
 
@@ -318,7 +317,6 @@ class Agent:
             attempt += 1
             log.warning("guardrail fail (%s) attempt=%d — regenerating", guard.reason, attempt)
             answer = await self.synthesize(question, intent, tool_results, tightened=True, history=history)
-            answer = strip_markdown(answer)
             if intent not in ("off_topic", "general"):
                 answer = inject_disclaimer(answer)
             state.last_guardrail_reason = guard.reason

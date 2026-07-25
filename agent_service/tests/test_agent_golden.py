@@ -235,9 +235,9 @@ async def test_history_is_injected_into_synthesis(monkeypatch):
     assert "hari apa saya paling banyak transaksi?" in msgs[-1]["content"]
 
 
-# ── markdown is stripped from the LLM answer ─────────────────
+# ── markdown is preserved in the LLM answer ─────────────────
 @pytest.mark.asyncio
-async def test_markdown_is_stripped_from_answer(monkeypatch):
+async def test_markdown_is_preserved_in_answer(monkeypatch):
     auth = AuthContext(user_id="user-A", role="umkm")
 
     async def fake_busiest(user_id, auth, db, since=None, **kwargs):
@@ -251,17 +251,15 @@ async def test_markdown_is_stripped_from_answer(monkeypatch):
 
     monkeypatch.setattr(txn_mod, "get_busiest_day_of_week", fake_busiest)
 
-    canned = "## Ringkasan\n\nHari **terbanyak** adalah *Sabtu* dengan `18` transaksi:\n- puncak\n- total\n\n[Lihat](http://x). Faktor: total_income_proxy tinggi."
+    canned = "## Ringkasan\n\nHari **terbanyak** adalah *Sabtu* dengan 18 transaksi:\n- puncak\n- total\n\nFaktor: total_income_proxy tinggi."
     llm = FakeLLM([canned])
     agent = Agent(_deps(llm, auth))
     result = await agent.run("hari apa saya paling banyak transaksi?")
 
     assert result.intent == "metrics"
-    assert "**" not in result.answer
-    assert "*" not in result.answer
-    assert "`" not in result.answer
-    assert "#" not in result.answer
-    assert "[Lihat]" not in result.answer
+    assert "**" in result.answer
+    assert "## Ringkasan" in result.answer
+    assert "\n- puncak" in result.answer
     assert "total_income_proxy" in result.answer  # single _ preserved
     assert "Sabtu" in result.answer
     assert "Catatan" in result.answer  # disclaimer still appended
