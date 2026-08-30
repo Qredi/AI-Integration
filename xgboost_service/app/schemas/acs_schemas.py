@@ -16,7 +16,7 @@ class TopDriver(BaseModel):
     direction: str
     raw_value: float
 
-
+# Techninal
 class TechnicalExplanation(BaseModel):
     probability_of_default: float
     probability_of_default_raw_uncalibrated: float
