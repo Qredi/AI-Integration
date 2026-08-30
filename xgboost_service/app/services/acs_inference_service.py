@@ -148,7 +148,7 @@ def compute_engineered_features(transactions: list) -> dict:
         [
             {
                 "amount": t.amount,
-                "transaction_type": t.transaction_type,
+                "transaction_type": t.transaction_type.value if hasattr(t.transaction_type, "value") else t.transaction_type,
                 "transaction_time": t.transaction_time,
             }
             for t in transactions
@@ -296,9 +296,33 @@ CALIBRATOR_CONFIG_PATH = "./model/calibrator.json"
 # Fallback only — used if calibrator.json is missing so the service fails
 # loudly (logged warning + visibly wrong scores) rather than crashing outright.
 # Should never actually be hit in a correctly deployed environment.
-_FALLBACK_CALIBRATOR_A = -5.6218
-_FALLBACK_CALIBRATOR_B = 1.9027
+_FALLBACK_CALIBRATOR_A = -5.269849123241573
+_FALLBACK_CALIBRATOR_B = 3.5100113601938956
 
+def acs_transform_percentile(
+    pd_hat: float,
+    reference_percentiles: list[float],
+) -> float:
+    reference = np.asarray(
+        reference_percentiles,
+        dtype=np.float64,
+    ).reshape(-1)
+
+    if reference.size == 0:
+        raise ValueError(
+            "reference_percentiles is empty"
+        )
+
+    percentile = np.interp(
+        pd_hat,
+        reference,
+        np.arange(reference.size),
+    )
+
+    return round(
+        100.0 - percentile,
+        1,
+    )
 
 def load_calibrator_config(config_path: str = CALIBRATOR_CONFIG_PATH) -> dict:
     """
@@ -362,6 +386,7 @@ class ACSModel:
             config = load_calibrator_config(calibrator_config_path)
             self.calibrator_a = config["calibrator_a"]
             self.calibrator_b = config["calibrator_b"]
+            self.reference_percentiles = config["reference_percentiles"]
 
     def predict_raw_pd(self, feature_row: pd.DataFrame) -> float:
         """Uncalibrated model output — kept available for monitoring/drift checks only."""
@@ -378,7 +403,7 @@ class ACSModel:
         return self.explainer(feature_row)
 
 
-def acs_transform(probability_of_default: float) -> float:
+def acs_transform(probability_of_default: float, reference_percentiles: list) -> float:
     """Higher score = safer. Linear inversion for PoC — see notebook note on
     upgrading to log-odds scaling once calibration is validated on real data."""
     return round((1 - probability_of_default) * 100, 1)
@@ -445,8 +470,14 @@ class ACSInferenceService:
         feature_row = pd.DataFrame([{col: result.features[col] for col in ALL_FEATURES}])
 
         raw_pd = self.model.predict_raw_pd(feature_row)
+        print(f"raw (uncalibrated) PD: {raw_pd}")
         pd_hat = apply_sigmoid_calibration(raw_pd, self.model.calibrator_a, self.model.calibrator_b)
-        acs_score = acs_transform(pd_hat)
+        print(self.model.reference_percentiles)
+        acs_score = acs_transform_percentile(pd_hat, self.model.reference_percentiles)
+        print(f"raw_pd: {raw_pd}")
+        print(f"pd_hat: {pd_hat}")
+        print(f"reference_min: {self.model.reference_percentiles[0]}")
+        print(f"reference_max: {self.model.reference_percentiles[-1]}")
         risk_level = risk_level_from_score(acs_score)
 
         shap_values = self.model.explain(feature_row)

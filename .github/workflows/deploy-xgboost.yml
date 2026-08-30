@@ -1,0 +1,43 @@
+name: Deploy Agent Service
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'xgboost_service/**'
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v5
+        with:
+          context: ./xgboost_service
+          push: true
+          tags: |
+            ghcr.io/qredi/xgboost_service:latest
+            ghcr.io/qredi/xgboost_service:${{ github.sha }}
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script: |
+            cd /srv/app
+            docker compose pull xgboost_service
+            docker compose up -d xgboost_service
+            docker image prune -fz

@@ -1,4 +1,4 @@
-artifact_path: /home/lilianne/comps/qredi/ai-service/xgboost_service/experiment/notebooks/mlruns/1/models/m-93a35aaa64af4219bed0b30cba69f22a/artifacts
+artifact_path: /home/lilianne/comps/qredi/ai-service/xgboost_service/experiment/notebooks/mlruns/1/models/m-6e72722618f7446f95ca1ac154ce6bb9/artifacts
 flavors:
   python_function:
     data: model.ubj
@@ -14,9 +14,9 @@ flavors:
     model_format: ubj
     xgb_version: 2.0.3
 mlflow_version: 3.14.0
-model_id: m-93a35aaa64af4219bed0b30cba69f22a
+model_id: m-6e72722618f7446f95ca1ac154ce6bb9
 model_size_bytes: 286648
-model_uuid: m-93a35aaa64af4219bed0b30cba69f22a
+model_uuid: m-6e72722618f7446f95ca1ac154ce6bb9
 prompts: null
-run_id: 2259f2e380754191bb0fe20ec90e0c4e
-utc_time_created: '2026-07-19 09:26:33.702944'
+run_id: 6767d75491704820a649d59fdf14d663
+utc_time_created: '2026-07-26 10:30:08.472425'

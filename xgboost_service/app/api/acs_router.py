@@ -7,6 +7,7 @@ from app.database import get_db
 from app.models.user import User
 from app.schemas.acs_schemas import ACSScoreResponse
 from app.services.acs_scoring_orchestrator import score_and_write
+from app.core.security import verify_internal_service_token
 
 router = APIRouter(
     prefix="/acs",
@@ -16,6 +17,7 @@ router = APIRouter(
 @router.post(
     "/{user_id}/score",
     response_model=ACSScoreResponse,
+    dependencies=[Depends(verify_internal_service_token)],
 )
 def score_user(
     user_id: UUID,
