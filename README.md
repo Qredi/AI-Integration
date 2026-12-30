@@ -96,4 +96,4 @@ Led by a Qredi teammate. It answers business owners' questions about their own t
 
 ## Credits
 
-Built by the Qredi team for the 2026 Bank Indonesia x OJK hackathon, where it placed in the Top 40 of the student category. Dymasius Rendragraha built the scoring model and `xgboost_service`. A teammate led the assistant in `agent_service`, and Dymasius connected it to the credit scores and helped test it.
+Built by the Qredi team for the 2026 Bank Indonesia x OJK hackathon, where it placed in the Top 40 of the student category. 
